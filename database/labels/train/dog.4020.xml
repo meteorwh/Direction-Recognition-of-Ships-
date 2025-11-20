@@ -1,0 +1,26 @@
+<annotation>
+	<folder>train</folder>
+	<filename>dog.4020.jpg</filename>
+	<path>C:\Users\MengXiL\Desktop\BIT\大三\自动目标识别技术\week7\database\images\train\dog.4020.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>384</width>
+		<height>344</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>2</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>43</xmin>
+			<ymin>17</ymin>
+			<xmax>351</xmax>
+			<ymax>306</ymax>
+		</bndbox>
+	</object>
+</annotation>

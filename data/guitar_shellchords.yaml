@@ -1,0 +1,12 @@
+path: 'guitar2'
+train: 'images/train'
+val: 'images/val'
+
+
+names:
+  0: Maj7_shell_1
+  1: min7_shell_1
+  2: dom7_shell_1
+  3: Maj7_shell_2
+  4: min7_shell_2
+  5: dom7_shell_2

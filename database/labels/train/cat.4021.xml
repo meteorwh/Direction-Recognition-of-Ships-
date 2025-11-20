@@ -1,0 +1,26 @@
+<annotation>
+	<folder>train</folder>
+	<filename>cat.4021.jpg</filename>
+	<path>C:\Users\MengXiL\Desktop\BIT\大三\自动目标识别技术\week7\database\images\train\cat.4021.jpg</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>399</width>
+		<height>311</height>
+		<depth>3</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>1</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>14</xmin>
+			<ymin>23</ymin>
+			<xmax>355</xmax>
+			<ymax>237</ymax>
+		</bndbox>
+	</object>
+</annotation>
