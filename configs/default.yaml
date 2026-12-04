@@ -1,0 +1,252 @@
+# =============================================================================
+#  HRSC-2016 bow-stern recognition - single source of truth for every parameter
+# -----------------------------------------------------------------------------
+#  Provenance tag on each value:
+#    [P]  given by the paper (Sensors-4116066 revised manuscript)
+#    [S]  suggested value from the task specification (paper leaves it open)
+#    [E]  engineering choice of this repository (fixed, documented, auditable)
+#
+#  Rule: no threshold, size, seed or hyper-parameter is hard-coded in .py.
+#  Each value is loaded through common/config.py, which refuses unknown or
+#  missing keys, so a typo cannot silently fall back to a code-side default.
+# =============================================================================
+
+schema_version: 1
+
+# -----------------------------------------------------------------------------
+# 0. Run bookkeeping
+# -----------------------------------------------------------------------------
+project:
+  output_root: runs                   # [E] runs/<stage>/<run_id>/
+  seeds: [0, 1, 2]                    # [P] three independent training runs
+  seed: 0                             # [E] single-run default (tests, demos)
+  deterministic: true                 # [E] torch/cudnn determinism
+  log_level: INFO                     # [E]
+
+paths:
+  dataset_root: datasets/HRSC2016     # [E] official release, git-ignored
+  yolov5_dir: third_party/yolov5      # [E] vendored official YOLOv5 v7.0.0
+
+
+# -----------------------------------------------------------------------------
+# 1. Dataset: official HRSC-2016 split, never modified
+# -----------------------------------------------------------------------------
+data:
+  class_names: ["ship"]               # [P] single class
+  raw:
+    images: AllImages                 # official release layout
+    annotations: Annotations
+    image_sets: ImageSets/Main
+  split_files:                        # [P] official image-level partition
+    train: train.txt
+    val: val.txt
+    test: test.txt
+  expected:                           # [P] asserted, never "fixed" silently
+    train: {images: 436,  instances: 1207}
+    val:   {images: 181,  instances: 541}
+    test:  {images: 444,  instances: 1228}
+  enforce_expected_counts: true       # [E] fail loudly on a different split
+  xml:
+    angle_unit: auto                  # [E] auto | rad | deg
+    degrees_threshold: 2.0            # [E] |mbox_ang| > 2.0 => annotations in deg
+  hbb:
+    clip_to_image: true               # [E] rotated box -> image bounds
+    min_size_px: 2.0                  # [E] smaller HBB is logged as degenerate
+  gt:
+    output_dir: datasets/HRSC2016/gt
+    orientations: bow_gt.json         # [P] per-instance reference bow end
+    issues_csv: gt_issues.csv         # [P] anomalies kept, never dropped
+    issue_rules:                      # [E] what counts as an "abnormal" header
+      min_header_offset_ratio: 0.25   # |g| < 0.25 * (L/2)  => header near centre
+      max_axis_angle_deg: 60.0        # angle(g, long axis) > 60 deg => off-axis
+      min_axis_length_px: 4.0         # long axis shorter than this => degenerate
+  yolo:
+    output_dir: datasets/HRSC2016/yolo
+    dataset_yaml: hrsc2016.yaml       # generated, consumed by YOLOv5
+    image_mode: hardlink              # [E] hardlink | copy | symlink
+    overwrite: false                  # [E]
+
+
+# -----------------------------------------------------------------------------
+# 2. Stage 1: YOLOv5 detection (HBB)
+# -----------------------------------------------------------------------------
+detect:
+  backbones: [n, s, m, l]             # [P] Table 4
+  cfg:                                # [P] official model definitions
+    n: models/yolov5n.yaml
+    s: models/yolov5s.yaml
+    m: models/yolov5m.yaml
+    l: models/yolov5l.yaml
+  coco_weights:                       # [P] COCO initialisation per backbone
+    n: weights/yolov5n.pt
+    s: weights/yolov5s.pt
+    m: weights/yolov5m.pt
+    l: weights/yolov5l.pt
+  train:
+    imgsz: 640                        # [P]
+    batch: 2                          # [P]
+    epochs: 200                       # [P]
+    optimizer: SGD                    # [P]
+    lr0: 0.01                         # [P]
+    lrf: 0.1                          # [P] cosine decay 0.01 -> 0.001
+    momentum: 0.937                   # [P]
+    weight_decay: 0.0005              # [P]
+    cos_lr: true                      # [P] cosine annealing
+    warmup_epochs: 3.0                # [E] YOLOv5 default warm-up
+    warmup_momentum: 0.8              # [E]
+    warmup_bias_lr: 0.1               # [E]
+    patience: 200                     # [P] fixed 200 epochs, no early stop
+    workers: 2                        # [E] Windows + 4 GB budget
+    device: "0"                       # [E] single GPU
+    rect: false                       # [E]
+    cache: false                      # [E]
+    init_from_coco: true              # [P] transfer learning
+    save_period: -1                   # [E] last + best only
+    augment:                          # [P] only mosaic / scale / hflip
+      mosaic: 1.0                     # [P]
+      scale: 0.5                      # [P] random scaling
+      fliplr: 0.5                     # [P] horizontal flip
+      flipud: 0.0                     # [P] not used
+      hsv_h: 0.0                      # [P] not used
+      hsv_s: 0.0                      # [P] not used
+      hsv_v: 0.0                      # [P] not used
+      degrees: 0.0                    # [P] not used
+      translate: 0.0                  # [P] not used
+      shear: 0.0                      # [P] not used
+      perspective: 0.0                # [P] not used
+      mixup: 0.0                      # [P] not used
+      copy_paste: 0.0                 # [P] not used
+  infer:
+    imgsz: 640                        # [P]
+    conf_thres: 0.3                   # [P] reporting threshold
+    export_conf_thres: 0.001          # [E] dump threshold, matches YOLOv5 val
+    iou_thres: 0.5                    # [P] NMS IoU
+    max_det: 300                      # [E] per image
+    agnostic_nms: false               # [E] single class anyway
+    classes: [0]                      # [P] ship only
+  map:
+    iou_thres: 0.5                    # [P] mAP50
+
+
+# -----------------------------------------------------------------------------
+# 3. Stage 2a: K-means++ hull segmentation
+# -----------------------------------------------------------------------------
+segment:
+  roi:
+    margin_ratio: 0.05                # [S] 5% of box size around the HBB
+    min_side_px: 8                    # [E] refuse to cluster tinier ROIs
+  features:
+    spatial_weight: 0.3               # [P] lambda_s applied to X and Y
+    spatial_norm: max_side            # [S] X,Y divided by max(W,H) -> [0,1]
+    intensity: gray                   # [P] gray | bgr_mean
+  kmeans:
+    n_clusters: 3                     # [P] k = 3
+    init: k-means++                   # [P]
+    n_init: 10                        # [E] fixed -> reproducible
+    max_iter: 300                     # [E]
+    tol: 0.0001                       # [E]
+    algorithm: lloyd                  # [E]
+    random_state: 0                   # [E] fixed -> reproducible
+  component:
+    connectivity: 8                   # [E]
+    min_area_px: 20                   # [E] below this => segmentation failure
+  sanity:                             # logging only, never changes the flow
+    border_touch_ratio: 0.5           # [E] >50% of border pixels on mask => suspect
+    min_mask_area_ratio: 0.02         # [E] mask < 2% of ROI area => suspect
+
+
+# -----------------------------------------------------------------------------
+# 4. Stage 2b: contour cleanup, smoothing, arc-length resampling
+# -----------------------------------------------------------------------------
+contour:
+  morphology:
+    open_kernel: 3                    # [S] 3x3
+    close_kernel: 3                   # [S] 3x3 (5x5 only if open/close fails)
+    fallback_kernel: 5                # [S] second attempt when 3x3 erases the hull
+    open_iterations: 1                # [S]
+    close_iterations: 1               # [S]
+    fill_holes: true                  # [S]
+  smooth:
+    sigma_px: 2.0                     # [P] ~2 px Gaussian on the contour
+    periodic: true                    # [S] closed curve, wrap-around kernel
+  resample:
+    mode: n_points                    # [S] n_points | arc_step  (exactly one)
+    n_points: 200                     # [S] fixed N
+    arc_step_px: 1.0                  # [S] only used when mode == arc_step
+  log_contours: true                  # [S] raw + smoothed arrays for paper figures
+  min_contour_points: 12              # [E] fewer points => failure, keeps sample
+
+
+# -----------------------------------------------------------------------------
+# 5. Stage 3: PCA axis + endpoint angular descriptor kappa
+# -----------------------------------------------------------------------------
+orientation:
+  pca:
+    eigen_epsilon: 0.00000001         # [E] lambda1/lambda2 degeneracy guard
+    min_pixels: 20                    # [E] fewer hull pixels cannot define an axis
+  kappa:
+    # Manuscript Eq. (9): |v1 x v2| / (v1 . v2) => |tan(theta)|; the task text
+    # quotes the normalised sine; "sin" switches to |v1 x v2| / (|v1||v2|).
+    formula: tan                      # [P] tan | sin
+    offset_ratio: 0.05                # [P] s = 5% of ship length L
+    offset_min_px: 5.0                # [P] lower bound of s
+    max_offset_ratio: 0.25            # [E] s never exceeds this fraction of the perimeter
+  degenerate:
+    min_chord_px: 1.0                 # [E] |v| below this => degenerate endpoint
+    min_abs_dot: 0.000001             # [E] |v1.v2| guard for the tan form
+    orthogonal_margin_deg: 2.0        # [E] |theta-90| below this => tan ill-conditioned
+    kappa_tie_epsilon: 0.000000001    # [E] |kappa1-kappa2| below this => undecidable
+    fallback_end: min_projection      # [P] fixed rule, still scored as wrong
+
+
+# -----------------------------------------------------------------------------
+# 6. Evaluation
+# -----------------------------------------------------------------------------
+eval:
+  split: test                         # [P]
+  n_instances: 1228                   # [P] denominator, never reduced
+  detection:
+    match_iou: 0.5                    # [E] detection -> GT assignment
+    matching: greedy_score            # [E] greedy_score | hungarian
+  bow:
+    criterion: end_sign               # [P] binary bow/stern comparison
+    axis_angle_threshold_deg: 30.0    # [E] only if criterion == axis_angle
+  strata:
+    delta_kappa: 0.10                 # [P] "small Delta-kappa" bucket
+    aspect_bins: [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0]   # [P] aspect proxy strata
+  reporting:
+    std_ddof: 1                       # [P] sample standard deviation
+    binomial_se: true                 # [P] sqrt(p(1-p)/n), n = 1228
+    combine_se: true                  # [P] seed SE and binomial SE in quadrature
+  ablation:
+    variants: [baseline, model_a, model_b]   # [P] Table 3
+    chance_accuracy: 50.0             # [P] theoretical, not measured
+    chance_is_measured: false         # [P] keep the table honest
+  sensitivity:
+    offset_ratios: [0.03, 0.05, 0.08] # [S]
+    spatial_weights: [0.1, 0.3, 1.0]  # [S]
+  timing:
+    warmup_iters: 10                  # [E] fixed protocol
+    measure_iters: 100                # [E]
+    sync_cuda: true                   # [E] torch.cuda.synchronize around each phase
+
+
+# -----------------------------------------------------------------------------
+# 7. Figures (paper Figs. 3-6 and 8)
+# -----------------------------------------------------------------------------
+visualize:
+  dpi: 300                            # [E] print quality
+  format: png
+  delta_kappa_low: 0.10               # [P] small-difference examples
+  delta_kappa_high: 0.30              # [P] large-difference examples
+  max_examples_per_bucket: 6          # [E]
+  line_width: 1.5                     # [E]
+  marker_size: 4                      # [E]
+  pad_inches: 0.02                    # [E]
+
+
+# -----------------------------------------------------------------------------
+# 8. Logging / failure accounting
+# -----------------------------------------------------------------------------
+logging:
+  failure_report: failure_report.json # [E] every failure classified, never dropped

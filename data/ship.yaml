@@ -1,8 +1,0 @@
-path: 'datesets_ship'
-train: 'images/train'
-val: 'images/val'
-test: 'images/test'
-
-
-names:
-  0: ship

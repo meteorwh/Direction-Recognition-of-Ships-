@@ -1,2 +1,13 @@
-# this drop notebooks from GitHub language stats
-*.ipynb linguist-vendored
+# Keep line endings stable across platforms: LF in the repository and in the
+# working tree.  Without this, Windows' core.autocrlf converts run_all.sh to
+# CRLF on checkout and bash then fails on the shebang line.
+* text=auto eol=lf
+
+# Binary artefacts must never be converted.
+*.bmp binary
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.pt binary
+*.pth binary
+*.npz binary
