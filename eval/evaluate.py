@@ -5,6 +5,12 @@ ones the detector misses.  ``A_OA = N_correct / N_total`` with ``N_total`` taken
 from the reference JSON (1,228 for the official test split), never from the
 number of successful predictions.
 
+Section 2.3.4 of the revised manuscript counts misses, missing regions,
+undefined axes, degenerate endpoints and ties as errors.  The geometry stage may
+still return a fallback endpoint for the last three (see
+``geometry.orientation.estimate_bow``), but this evaluator deliberately scores
+such a detection as incorrect regardless of where the fallback points.
+
 The module separates three concerns so that the scoring core is unit-testable
 without PyTorch/OpenCV:
 
@@ -242,7 +248,13 @@ def run_geometry(
                         Path(output_path).parent / "contours" / f"{image_id}_{det.det_index}.npz",
                         contour,
                     )
-                orientation = estimate_bow(segmentation.mask, contour.resampled_contour, cfg)
+                orientation = estimate_bow(
+                    segmentation.mask,
+                    contour.resampled_contour,
+                    cfg,
+                    spacing_px=contour.spacing_px,
+                    perimeter_px=contour.perimeter_px,
+                )
                 ox, oy = segmentation.roi_box[0], segmentation.roi_box[1]
                 bow_point = orientation.bow_point + np.array([ox, oy])
                 center = orientation.center + np.array([ox, oy])
@@ -430,6 +442,10 @@ def evaluate_predictions(
             correct = is_bow_correct(
                 instance, pred, str(bow_cfg["criterion"]), float(bow_cfg["axis_angle_threshold_deg"])
             )
+            # Revision of Section 2.3.4: degenerate endpoints and ties count as
+            # errors even though the geometry stage returned a fallback point.
+            if pred.degenerate:
+                correct = False
             reason = pred.reason if pred.degenerate else None
             rows.append(_row(instance, pred, iou, correct, reason))
 
@@ -475,6 +491,7 @@ def _summarise(
     n_correct = sum(1 for row in rows if row["correct"])
     n_matched = sum(1 for row in rows if row["matched"])
     n_degenerate = sum(1 for row in rows if row["degenerate"] and row["matched"])
+    n_ties = sum(1 for row in rows if row["reason"] == "kappa_tie")
     accuracy = 100.0 * n_correct / n_total if n_total else float("nan")
 
     reporting = cfg.section("eval.reporting")
@@ -495,6 +512,7 @@ def _summarise(
         "n_matched": n_matched,
         "n_missed": n_total - n_matched,
         "n_degenerate": n_degenerate,
+        "n_ties": n_ties,
         "n_undefined_gt": sum(1 for inst in instances if inst.bow_end_sign == 0),
         "accuracy_pct": accuracy,
         "binomial_se_pct": binomial_se,
@@ -507,7 +525,7 @@ def _summarise(
 def _reason_counts(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in rows:
-        if row["matched"] or not row["reason"]:
+        if not row["reason"]:
             continue
         key = str(row["reason"])
         counts[key] = counts.get(key, 0) + 1

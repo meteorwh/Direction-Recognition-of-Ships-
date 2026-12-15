@@ -6,21 +6,27 @@ the longitudinal axis.  The two extreme projections of the mask pixels onto
 endpoint two chords of arc length ``s`` are drawn to the contour points found
 ``s`` pixels away on both sides, and
 
-    kappa = |v1 x v2| / |v1 . v2|      (tan form, manuscript Eq. 9)
+    D = |a x b| / |a . b|              (tan form, manuscript Eq. 6; code field kappa)
 
 or, when ``orientation.kappa.formula == "sin"``,
 
-    kappa = |v1 x v2| / (|v1| |v2|)    (normalised sine form)
+    D = |a x b| / (|a| |b|)            (normalised sine form; not used in the paper)
 
-is evaluated.  Both chords start at the endpoint and follow the two sides of the
-hull, so the angle ``theta`` between them is the opening angle of that end: a
-pointed bow gives a small ``theta``, a transom stern gives ``theta`` close to
-180 degrees, and ``|tan theta|`` / ``|sin theta|`` therefore ranks the pointed
-end above the blunt one.  The endpoint with the larger value is the bow.
-Degenerate endpoints (``|v1 . v2|`` near zero, i.e. ``theta`` near 90 degrees, or
-zero-length chords) do not drop the instance: a fixed fallback (the
-min-projection end) is returned together with ``degenerate=True`` so the
-evaluation can score it as wrong and the log can explain why.
+is evaluated.  The manuscript's major revision calls this dimensionless
+endpoint angular descriptor ``D_i`` (Eq. 6); the public implementation keeps the
+field name ``kappa`` for backward compatibility with earlier releases.  Both
+chords start at the endpoint and follow the two sides of the hull, so the angle
+``theta`` between them is the opening angle of that end.  ``D = |tan theta|``
+therefore ranks the angle closer to 90 degrees highest; supplementary angles
+(60 vs 120 degrees) give the same value, so the score is not monotone in
+sharpness and is not a curvature per unit arc length.  The endpoint with the
+larger value is the bow when the difference exceeds the tie tolerance.
+
+Degenerate endpoints (``|v1 . v2|`` near zero, i.e. ``theta`` near 90 degrees,
+or zero-length chords) and ties do not drop the instance: a fixed fallback (the
+min-projection end) is returned together with ``degenerate=True`` so the log can
+explain why.  The evaluator counts these cases as errors, as stated in Section
+2.3.4 of the manuscript.
 """
 
 from __future__ import annotations
@@ -197,11 +203,11 @@ def kappa_at(
     cross = abs(float(v1[0] * v2[1] - v1[1] * v2[0]))
     dot = float(v1[0] * v2[0] + v1[1] * v2[1])
     # v1 and v2 both start at the endpoint and follow the two sides of the hull,
-    # so their angle theta is the opening angle of that end: a sharp bow gives a
-    # small theta, a transom stern gives theta close to 180 degrees.
-    # kappa = |tan theta| (resp. |sin theta|) therefore ranks a pointed end above
-    # a blunt one.  Near theta = 90 degrees the tangent is ill-conditioned, which
-    # is the only case flagged as degenerate.
+    # so their angle theta is the opening angle of that end.  D = |tan theta| is
+    # the manuscript's Eq. (6); supplementary angles give the same value, and the
+    # larger score is the angle closer to 90 degrees (not the sharper end).
+    # Near theta = 90 degrees the tangent is ill-conditioned, which is the case
+    # flagged as degenerate.
     chord_deg = math.degrees(math.atan2(cross, dot))
 
     if formula == "sin":
@@ -218,11 +224,22 @@ def kappa_at(
     raise ValueError(f"orientation.kappa.formula must be tan|sin, got {formula!r}")
 
 
-def estimate_bow(mask: np.ndarray, contour: np.ndarray, cfg: Config) -> OrientationResult:
+def estimate_bow(
+    mask: np.ndarray,
+    contour: np.ndarray,
+    cfg: Config,
+    spacing_px: float | None = None,
+    perimeter_px: float | None = None,
+) -> OrientationResult:
     """Estimate the bow end of one hull.
 
     ``contour`` must be the resampled, uniformly spaced closed contour produced
-    by :func:`geometry.contour.process_mask`.
+    by :func:`geometry.contour.process_mask`.  ``spacing_px`` is the nominal
+    sampling step ``P / 200`` of the smoothed contour and ``perimeter_px`` is
+    that smoothed perimeter ``P``; both are taken from the
+    :class:`geometry.contour.ContourResult` by the caller.  When they are omitted
+    (unit tests, external callers) they are measured on the resampled polygon
+    itself.
     """
     kappa_cfg = cfg.section("orientation.kappa")
     degenerate_cfg = cfg.section("orientation.degenerate")
@@ -234,13 +251,15 @@ def estimate_bow(mask: np.ndarray, contour: np.ndarray, cfg: Config) -> Orientat
     coords = mask_coordinates(mask)
     index_min, index_max = axis_endpoints(coords, pca.axis, points)
 
-    perimeter = closed_perimeter(points)
+    perimeter = closed_perimeter(points) if perimeter_px is None else float(perimeter_px)
+    # s = min(max(0.05 L, 5 px), P/4)   (manuscript Eq. 11)
     offset_px = max(
         float(kappa_cfg["offset_ratio"]) * pca.span_px,
         float(kappa_cfg["offset_min_px"]),
     )
     offset_px = min(offset_px, float(kappa_cfg["max_offset_ratio"]) * perimeter)
-    spacing = mean_spacing(points)
+    # sample offset m = round(s / (P / 200)), minimum one (manuscript Eq. 12)
+    spacing = mean_spacing(points) if spacing_px is None else float(spacing_px)
 
     values = [
         kappa_at(

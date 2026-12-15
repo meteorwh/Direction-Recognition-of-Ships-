@@ -101,6 +101,26 @@ def test_kappa_matches_known_turning_angle() -> None:
     assert sin_value.kappa == pytest.approx(math.sin(math.radians(60.0)), rel=1e-6)
 
 
+def test_supplementary_chord_angles_have_equal_descriptor() -> None:
+    """|tan 60| == |tan 120|: the manuscript's D ranks angles, not sharpness."""
+    def make(angle_deg: float) -> np.ndarray:
+        contour = np.zeros((20, 2), dtype=float)
+        contour[0] = (0.0, 0.0)
+        half = math.radians(angle_deg / 2.0)
+        contour[18] = (5 * math.cos(half), -5 * math.sin(half))
+        contour[2] = (5 * math.cos(half), 5 * math.sin(half))
+        return contour
+
+    value_60 = kappa_at(make(60.0), 0, offset_px=2.0, spacing_px=1.0, formula="tan",
+                        min_chord_px=1.0, min_abs_dot=1e-6, orthogonal_margin_deg=2.0)
+    value_120 = kappa_at(make(120.0), 0, offset_px=2.0, spacing_px=1.0, formula="tan",
+                         min_chord_px=1.0, min_abs_dot=1e-6, orthogonal_margin_deg=2.0)
+    assert value_60.angle_deg == pytest.approx(60.0, abs=1e-6)
+    assert value_120.angle_deg == pytest.approx(120.0, abs=1e-6)
+    assert value_60.kappa == pytest.approx(value_120.kappa, rel=1e-9)
+    assert value_60.kappa == pytest.approx(math.tan(math.radians(60.0)), rel=1e-6)
+
+
 def test_kappa_flags_right_angle_as_degenerate_for_tan() -> None:
     contour = np.zeros((20, 2), dtype=float)
     contour[0] = (0.0, 0.0)

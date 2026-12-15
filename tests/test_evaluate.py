@@ -208,6 +208,36 @@ def test_map50_simple_cases() -> None:
     assert compute_map50(gt, mixed, "test", 0.5) == pytest.approx(50.0)
 
 
+def test_degenerate_and_tie_predictions_count_as_errors() -> None:
+    """Section 2.3.4 of the revised manuscript: ties/degeneracies are errors.
+
+    Even when the fallback endpoint happens to point to the reference bow, a
+    degenerate prediction must not be scored as correct.
+    """
+    cfg = load_config()
+    gt = {
+        "images": [
+            {
+                "image_id": "i", "split": "test", "file_name": "i.bmp",
+                "width": 100, "height": 100,
+                "instances": [
+                    {"instance_id": "i_0", "bbox": [40, 40, 60, 60], "center": [50, 50],
+                     "long_axis": [1, 0], "bow_end_sign": 1},
+                ],
+            }
+        ]
+    }
+    predictions = {
+        "i": [prediction(0, [40, 40, 60, 60], [58, 50], +1, degenerate=True)],
+    }
+    summary, rows = evaluate_predictions(cfg, gt, predictions, split="test")
+    assert summary["n_correct"] == 0
+    assert summary["n_degenerate"] == 1
+    assert summary["n_ties"] == 1
+    assert rows[0]["correct"] is False
+    assert rows[0]["reason"] == "kappa_tie"
+
+
 def test_empty_predictions_yield_zero_accuracy() -> None:
     cfg = load_config()
     gt = {"images": [{"image_id": "i", "split": "test", "file_name": "i.bmp",

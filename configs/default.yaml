@@ -136,9 +136,9 @@ segment:
     margin_ratio: 0.05                # [S] 5% of box size around the HBB
     min_side_px: 8                    # [E] refuse to cluster tinier ROIs
   features:
-    spatial_weight: 0.3               # [P] lambda_s applied to X and Y
-    spatial_norm: max_side            # [S] X,Y divided by max(W,H) -> [0,1]
-    intensity: gray                   # [P] gray | bgr_mean
+    spatial_weight: 0.3               # [P] w applied to both coordinates (Eq. 9)
+    spatial_norm: max_side            # [P] x/M, y/M with M = longer crop side (Table 2)
+    intensity: gray                   # [P] grayscale intensity I/255 (Eq. 9)
   kmeans:
     n_clusters: 3                     # [P] k = 3
     init: k-means++                   # [P]
@@ -148,7 +148,7 @@ segment:
     algorithm: lloyd                  # [E]
     random_state: 0                   # [E] fixed -> reproducible
   component:
-    connectivity: 8                   # [E]
+    connectivity: 8                   # [P] largest 8-connected component (Table 2)
     min_area_px: 20                   # [E] below this => segmentation failure
   sanity:                             # logging only, never changes the flow
     border_touch_ratio: 0.5           # [E] >50% of border pixels on mask => suspect
@@ -167,11 +167,11 @@ contour:
     close_iterations: 1               # [S]
     fill_holes: true                  # [S]
   smooth:
-    sigma_px: 2.0                     # [P] ~2 px Gaussian on the contour
-    periodic: true                    # [S] closed curve, wrap-around kernel
+    sigma_px: 2.0                     # [P] ~2 px periodic Gaussian (Table 2)
+    periodic: true                    # [P] closed curve, wrap-around kernel
   resample:
-    mode: n_points                    # [S] n_points | arc_step  (exactly one)
-    n_points: 200                     # [S] fixed N
+    mode: n_points                    # [P] paper: 200 equal arc steps (Table 2)
+    n_points: 200                     # [P] fixed N = 200
     arc_step_px: 1.0                  # [S] only used when mode == arc_step
   log_contours: true                  # [S] raw + smoothed arrays for paper figures
   min_contour_points: 12              # [E] fewer points => failure, keeps sample
@@ -185,18 +185,21 @@ orientation:
     eigen_epsilon: 0.00000001         # [E] lambda1/lambda2 degeneracy guard
     min_pixels: 20                    # [E] fewer hull pixels cannot define an axis
   kappa:
-    # Manuscript Eq. (9): |v1 x v2| / (v1 . v2) => |tan(theta)|; the task text
-    # quotes the normalised sine; "sin" switches to |v1 x v2| / (|v1||v2|).
+    # Manuscript Eq. (6): D_i = |det(a_i, b_i)| / |a_i^T b_i| = |tan(theta_i)|.
+    # The manuscript calls this D_i; this repository keeps the field name
+    # "kappa" for compatibility with earlier releases.  "sin" switches to
+    # |v1 x v2| / (|v1||v2|), which the manuscript does not use.
     formula: tan                      # [P] tan | sin
-    offset_ratio: 0.05                # [P] s = 5% of ship length L
-    offset_min_px: 5.0                # [P] lower bound of s
-    max_offset_ratio: 0.25            # [E] s never exceeds this fraction of the perimeter
+    offset_ratio: 0.05                # [P] s = 5% of ship length L (Eq. 11)
+    offset_min_px: 5.0                # [P] lower bound of s (Eq. 11)
+    max_offset_ratio: 0.25            # [P] upper bound P/4 (Eq. 11)
   degenerate:
-    min_chord_px: 1.0                 # [E] |v| below this => degenerate endpoint
-    min_abs_dot: 0.000001             # [E] |v1.v2| guard for the tan form
-    orthogonal_margin_deg: 2.0        # [E] |theta-90| below this => tan ill-conditioned
-    kappa_tie_epsilon: 0.000000001    # [E] |kappa1-kappa2| below this => undecidable
-    fallback_end: min_projection      # [P] fixed rule, still scored as wrong
+    min_chord_px: 1.0                 # [P] chord shorter than 1 px (Section 2.3.4)
+    min_abs_dot: 0.000001             # [P] |a_i^T b_i| below 1e-6 px^2 (Section 2.3.4)
+    orthogonal_margin_deg: 2.0        # [P] angle within 2 deg of 90 (Section 2.3.4)
+    kappa_tie_epsilon: 0.000000001    # [P] tau = 1e-9; differences at or below are ties
+    fallback_end: min_projection      # [P] code returns a fallback point; the
+                                      #     evaluator counts it as an error
 
 
 # -----------------------------------------------------------------------------
@@ -206,22 +209,20 @@ eval:
   split: test                         # [P]
   n_instances: 1228                   # [P] denominator, never reduced
   detection:
-    match_iou: 0.5                    # [E] detection -> GT assignment
-    matching: greedy_score            # [E] greedy_score | hungarian
+    match_iou: 0.5                    # [P] descending-confidence matching, IoU >= 0.5
+    matching: greedy_score            # [P] descending-confidence order (Section 2.3.4)
   bow:
-    criterion: end_sign               # [P] binary bow/stern comparison
+    criterion: end_sign               # [P] sign agreement on the reference long axis
     axis_angle_threshold_deg: 30.0    # [E] only if criterion == axis_angle
   strata:
-    delta_kappa: 0.10                 # [P] "small Delta-kappa" bucket
-    aspect_bins: [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0]   # [P] aspect proxy strata
+    delta_kappa: 0.10                 # [P] grouping threshold Delta-D < 0.10 (Section 3.3.2)
+    aspect_bins: [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0]   # [E] aspect proxy strata
   reporting:
     std_ddof: 1                       # [P] sample standard deviation
-    binomial_se: true                 # [P] sqrt(p(1-p)/n), n = 1228
-    combine_se: true                  # [P] seed SE and binomial SE in quadrature
+    binomial_se: true                 # [E] auxiliary, not reported in the paper
+    combine_se: true                  # [E] auxiliary seed SE + binomial SE
   ablation:
-    variants: [baseline, model_a, model_b]   # [P] Table 3
-    chance_accuracy: 50.0             # [P] theoretical, not measured
-    chance_is_measured: false         # [P] keep the table honest
+    variants: [baseline, model_a, model_b]   # [P] Table 3 (outputs + throughput only)
   sensitivity:
     offset_ratios: [0.03, 0.05, 0.08] # [S]
     spatial_weights: [0.1, 0.3, 1.0]  # [S]
@@ -237,8 +238,8 @@ eval:
 visualize:
   dpi: 300                            # [E] print quality
   format: png
-  delta_kappa_low: 0.10               # [P] small-difference examples
-  delta_kappa_high: 0.30              # [P] large-difference examples
+  delta_kappa_low: 0.10               # [P] small-difference examples (Delta-D < 0.10)
+  delta_kappa_high: 0.30              # [E] "large difference" bucket for Fig. 8
   max_examples_per_bucket: 6          # [E]
   line_width: 1.5                     # [E]
   marker_size: 4                      # [E]

@@ -24,8 +24,8 @@ class ContourResult:
     raw_contour: np.ndarray           # float[N, 2] in (x, y) pixel coordinates
     smoothed_contour: np.ndarray      # float[M, 2]
     resampled_contour: np.ndarray     # float[K, 2], uniform arc length
-    spacing_px: float                 # arc length between consecutive resampled points
-    perimeter_px: float
+    spacing_px: float                 # nominal step P/n (or arc_step_px) used for Eq. 12
+    perimeter_px: float               # smoothed perimeter P (Eq. 11)
     area_px: float
 
 
@@ -269,14 +269,20 @@ def process_mask(mask: np.ndarray, cfg: Config) -> ContourResult:
     if len(resampled) < int(cfg["contour.min_contour_points"]):
         raise GeometryError(FailureReason.RESAMPLE_ERROR, f"{len(resampled)} samples")
 
-    spacing = closed_perimeter(resampled) / len(resampled)
+    # The manuscript's s and its sample offset use the smoothed perimeter P and
+    # the nominal step P/200 (Eq. 11-12), not the chord polygon of the samples.
+    smoothed_perimeter = closed_perimeter(smoothed)
+    if str(resample["mode"]) == "n_points":
+        spacing = smoothed_perimeter / len(resampled)
+    else:
+        spacing = float(resample["arc_step_px"])
     return ContourResult(
         cleaned_mask=cleaned,
         raw_contour=raw,
         smoothed_contour=smoothed,
         resampled_contour=resampled,
         spacing_px=float(spacing),
-        perimeter_px=closed_perimeter(resampled),
+        perimeter_px=float(smoothed_perimeter),
         area_px=polygon_area(resampled),
     )
 

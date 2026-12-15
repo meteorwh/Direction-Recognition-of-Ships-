@@ -2,20 +2,21 @@
 
 本仓库是论文 **“A Hierarchical Framework for Recognition of Ship Orientation in
 Optical Remote Sensing Images Based on YOLO and Multi-Layer Geometric Features”**
-（Sensors 投稿，稿号 sensors-4116066）的完整、可复现实现。方法为 coarse-to-fine
-三阶段流水线：
+（Sensors 投稿，稿号 sensors-4695227，major revision）的公开参考实现
+（public reference implementation）。方法为 coarse-to-fine 三阶段流水线：
 
 ```
 原始影像
   └─ 阶段 1  YOLOv5(n/s/m/l) 检测 HBB ──► NMS(conf .3 / IoU .5) ──► 裁剪 ROI
         └─ 阶段 2  K-means++(k=3, 特征 [λX, λY, I]) ──► 最大连通域 = 船体掩膜
               └─ 阶段 2.5  形态学 + 最大外轮廓 + σ≈2px 高斯平滑 + 等弧长重采样
-                    └─ 阶段 3  PCA 主轴 u1 ──► 两端点 P1/P2 ──► 端点角描述子 κ
-                          └─ κ 较大的端点为艏；Δκ 作为置信度
+                    └─ 阶段 3  PCA 主轴 u1 ──► 两端点 P1/P2 ──► 端点角描述子 D=|tanθ|
+                          └─ D 较大的端点为艏；ΔD 作为置信度（互补角同分，见 §5.1）
 ```
 
 评测口径与论文一致：**A_OA = N_correct / 1228 × 100%**，测试集官方划分的全部实例
-都进分母，检测漏检也计错，不剔除任何实例。
+都进分母；漏检、缺失候选区域、主轴不定、退化端点与并列（tie）一律计错（修订稿
+§2.3.4）。几何阶段仍可返回回退端点，但评测不把它算作正确。
 
 ---
 
@@ -28,10 +29,10 @@ detect/train_yolo.py       调用官方 YOLOv5 训练（n/s/m/l × seed 0/1/2）
 detect/infer_yolo.py       推理 + NMS，导出逐图检测框 JSON
 geometry/segment.py        K-means++ 分割、最大连通域、可疑掩膜标记
 geometry/contour.py        掩膜清理、轮廓提取、周期高斯平滑、等弧长重采样
-geometry/orientation.py    PCA 主轴、端点、κ、艏艉判定、退化回退
-eval/evaluate.py           A_OA / mAP50 / FPS / Δκ 分层 / 形态分层 / 种子聚合
-eval/ablation.py           表 3 消融（Baseline / Model A / Model B）
-eval/backbone_study.py     表 4 骨干对比 + 标准误
+geometry/orientation.py    PCA 主轴、端点、D=|tanθ|（字段名 kappa）、艏艉判定、退化回退
+eval/evaluate.py           A_OA / mAP50 / FPS / ΔD 分层 / 形态分层 / 种子聚合
+eval/ablation.py           表 3 阶段输出与吞吐（Baseline / Model A / Model B）
+eval/backbone_study.py     表 4 骨干对比（另附辅助标准误列）
 eval/sensitivity.py        邻域偏移 s × 空间权重 λ 敏感性网格
 eval/visualize.py          论文图 3–6、图 8 的 300 dpi PNG
 common/                    配置加载/校验、日志、失败报告、JSON/CSV I/O
@@ -193,47 +194,51 @@ python eval/evaluate.py       --config configs/default.yaml --run-id s_seed0 \
 | 训练种子 / 骨干 | 0,1,2 / n,s,m,l | [P] | `project.seeds`、`detect.backbones` |
 | ROI 边距 | 5% | [S] | `segment.roi.margin_ratio` |
 | 空间权重 λ | 0.3 | [P] | `segment.features.spatial_weight` |
-| 坐标归一化 | 除以 max(W,H) | [S] | `segment.features.spatial_norm` |
+| 坐标归一化 | x/M, y/M（M = 较长裁剪边） | [P] | `segment.features.spatial_norm` |
 | K-means k / init / n_init | 3 / k-means++ / 10 | [P] / [P] / [E] | `segment.kmeans` |
 | 形态学核 | 3×3（失败回退 5×5） | [S] | `contour.morphology` |
-| 轮廓平滑 σ | 2 px（范围 1–3） | [P] | `contour.smooth.sigma_px` |
-| 重采样 | 固定 N=200 点 | [S] | `contour.resample.mode` |
-| 邻域偏移 s | 5% 船长，下限 5 px | [P] | `orientation.kappa` |
-| κ 公式 | \|v1×v2\|/\|v1·v2\|（= \|tanθ\|） | [P] | `orientation.kappa.formula` |
-| 退化回退 | 取投影最小端为艏 | [P] | `orientation.degenerate` |
-| 匹配 IoU | 0.5 | [E] | `eval.detection.match_iou` |
-| Δκ 小样本阈值 | 0.10 | [P] | `eval.strata.delta_kappa` |
+| 轮廓平滑 σ | 2 px（周期高斯） | [P] | `contour.smooth.sigma_px` |
+| 重采样 | 固定 N=200 点 | [P] | `contour.resample.mode` |
+| 邻域偏移 s | s = min(max(5%L, 5 px), P/4) | [P] | `orientation.kappa` |
+| 描述子 D（代码 kappa） | \|a×b\|/\|a·b\|（= \|tanθ\|，Eq. 6） | [P] | `orientation.kappa.formula` |
+| 退化 / 并列判定 | 弦<1 px、\|a·b\|<1e-6、\|θ−90°\|<2°、ΔD≤1e-9 为 tie | [P] | `orientation.degenerate` |
+| 退化 / tie 的评分 | 评测一律计错（几何阶段仍返回回退端点） | [P] | `eval/evaluate.py` |
+| 匹配 IoU / 顺序 | 0.5 / 置信度降序贪心 | [P] | `eval.detection` |
+| ΔD 分组阈值 | 0.10 | [P] | `eval.strata.delta_kappa` |
 | FPS 协议 | 预热 10 次、计时 100 次、cuda 同步、无磁盘 I/O | [E] | `eval.timing` |
 
-### 5.1 与论文 / 任务书的两处显式取舍
+### 5.1 与任务书 / 旧稿的差异与符号对照
 
-1. **κ 的公式**：任务书写 `|v1×v2|/(‖v1‖‖v2‖)`（正弦），返修稿 §2.2.3 明确“分母是
-   点积”，即 `|v1×v2|/|v1·v2| = |tanθ|`（θ 为两端弦的夹角）。本仓库默认后者，
-   `formula: sin` 可一行切回正弦形式；两种定义的 Δκ 尺度不同，**不可混用 0.10/0.30
-   分层**。
-2. **端点弦角的可用区间**：论文称 `|θ|≥90°` 不参与排序。实际船体“平艉”的端弦角接近
-   180°，若严格按该句实现，绝大多数艉端都会退化并触发回退。本仓库改为：
-   `κ=|tanθ|` 在 θ→90° 附近病态时（`|θ−90°| < 2°` 或 `|v1·v2| < 1e-6`）才判退化，
-   其余正常排序；尖艏（θ 小）自然获得更大的 κ。该偏差在 `orientation.degenerate`
-   中可配置，并在 `instances_<split>.csv` 中逐实例记录，便于复核。
+1. **描述子公式**：任务书写作 `|v1×v2|/(‖v1‖‖v2‖)`（正弦）；修订稿 Eq (6) 明确为
+   `D_i = |det(a_i,b_i)| / |a_i^T b_i| = |tanθ_i|`。仓库默认 `tan`，`formula: sin`
+   可切回正弦形式；两者 ΔD 尺度不同，不可混用 0.10 分层。
+2. **互补角**：修订稿明确指出 60° 与 120° 给同一 D，较大的 D 对应更接近 90° 的
+   端弦角，因此 D 不是“越尖锐越大”的曲率代理。仓库按此实现（只把
+   `|θ−90°| < 2°` 或 `|a·b| < 1e-6` 判退化）。旧稿“|θ|≥90° 不参与排序”的表述与
+   早期 README 的“本仓库修改”说明已过时：新稿采用了可排序的写法。
+3. **符号对照**：论文用 `D_i` / `ΔD`；代码、JSON 与 CSV 字段沿用 `kappa` /
+   `delta_kappa` 以兼容早期版本。论文中的 D 即代码里的 kappa。
+4. **表 3 与评测规则**：修改稿删除了 Table 3 的 50% 机会水平与精度列，并把
+   并列/退化计为错误；`eval/ablation.py` 与 `eval/evaluate.py` 已按新稿调整。
 
 ---
 
 ## 6. 评测协议
 
-- **A_OA**：逐实例比较“预测艏端”与“GT 艏端”。实现上取 `(预测艏端点 − GT 中心)`
-  在 **GT 长轴**上的投影符号与 `bow_end_sign` 比较（对检测框偏移不敏感）；可选
-  `criterion: axis_angle` + `axis_angle_threshold_deg`（默认关闭）。
-- **检测漏检**：计入分母、判错，`n_missed` 单独汇报。
+- **A_OA**：按修订稿 §2.3.4，检测按置信度降序、IoU≥0.5 与 GT 匹配；比较
+  `(预测艏端点 − GT 中心)` 与 `(GT header − GT 中心)` 在 GT 长轴上的非零符号。
+  漏检、缺失候选区域、主轴不定、退化端点与 tie 均判错；`n_missed`、`n_degenerate`、
+  `n_ties` 分别汇报。可选 `criterion: axis_angle` + 角度阈值（默认关闭）。
 - **mAP50**：单类、IoU 0.5、all-point 插值（与 YOLOv5 一致），由低置信度检测
-  （`export_conf_thres=0.001`）计算，O_3A 阈值仅用于艏向统计。
-- **种子统计**：3 个种子给均值 ± 样本标准差（ddof=1）；另算二项标准误
-  `√(p(1−p)/1228)`，与种子标准误按平方和合并（`se_combined`），用于判断骨干差异
-  是否可分。
-- **Δκ 分层**：`Δκ<0.10` 组的占比、占全部错误的比例、该组与其余组的错误率。
+  （`export_conf_thres=0.001`）计算，置信度阈值仅用于艏向统计。
+- **种子统计**：3 个种子给均值 ± 样本标准差（ddof=1），与修订稿 Table 4 一致。
+  `aggregate_seeds` 另算二项标准误与合并标准误（`se_*` 列），仅作辅助诊断；修订稿
+  明确只作描述性比较，未做配对检验。
+- **ΔD 分层**：`ΔD<0.10` 组的占比、占全部错误的比例、该组与其余组的错误率。
 - **形态分层**：按 PCA 特征值比 λ1/λ2（长宽比代理）分组统计 A_OA。
-- **FPS**：端到端（检测+聚类+方向），预热 10 次、计时 100 次、`torch.cuda.synchronize`、
-  图像预解码（不含磁盘 I/O），batch=1。
+- **FPS / ms/frame**：端到端（检测+聚类+主轴+端点比较），预热 10 次、计时 100 次、
+  `torch.cuda.synchronize`、图像预解码（不含磁盘 I/O），batch=1；与仓库公开示例
+  一致，每帧只处理第一个检测。`ms/frame = 1000/FPS` 由未取整吞吐计算。
 
 ---
 
@@ -249,12 +254,17 @@ python eval/evaluate.py       --config configs/default.yaml --run-id s_seed0 \
 | FPS（RTX 3050 Ti，整条流水线） | 40.1 |
 | 参数量 / GFLOPs（YOLOv5s） | 7.23 M / 16.52 |
 
-表 3（消融）：Baseline 50.0%（机会水平，理论值，未实测；FPS 67.6）、Model A
-50.0%（同上；FPS 42.1）、Model B 92.51%（实测；FPS 40.1）。
+表 3（阶段输出与吞吐，修订稿已删除 50% 机会水平与精度列）：
 
-表 4（骨干）：n 1.9M/4.5G/87.03±0.36/90.16±0.63/55.4；s 7.23M/16.52G/89.50±0.31/
+| 配置 | 处理内容 | 输出 | FPS | ms/frame |
+|---|---|---|---|---|
+| Baseline | YOLOv5s detection | Horizontal box | 67.6 | 14.79 |
+| Model A | Baseline and clustering | Candidate region | 42.1 | 23.75 |
+| Model B | Model A, PCA and endpoint comparison | Predicted bow end | 40.1 | 24.94 |
+
+表 4（骨干）：n 1.9M/4.5G/87.03±0.36/90.17±0.63/55.4；s 7.23M/16.52G/89.50±0.31/
 92.51±0.42/40.1；m 21.2M/48.0G/90.61±0.37/93.27±0.42/25.3；l 46.5M/109.1G/
-90.99±0.40/93.58±0.42/16.7。
+90.99±0.40/93.57±0.42/16.7。
 
 ---
 
@@ -266,7 +276,8 @@ python eval/visualize.py --config configs/default.yaml \
 ```
 
 每个样本导出四联图 `(a) 裁剪 → (b) 聚类掩膜 → (c) 主轴与端点 → (d) 艏向箭头`，
-并按 `Δκ < 0.10` 与 `Δκ > 0.30` 分桶各取若干例（图 8），300 dpi PNG 输出到
+并按 `ΔD < 0.10` 与 `ΔD > 0.30` 分桶各取若干例（图 8）；0.30 只是仓库为“大差异”
+选例所用的分桶，修订稿图 8 只区分 small / large，未给数值阈值。300 dpi PNG 输出到
 `runs/figures/main/png/`。轮廓平滑前后的数组同时保存在
 `runs/evaluate/<run>/contours/*.npz`，供论文作图与复核。
 
@@ -281,11 +292,11 @@ python -m pytest -q          # 或 python -m pytest tests/test_orientation.py -v
 覆盖的关键几何事实：
 
 - 合成椭圆：PCA 主轴 = 长轴、λ1/λ2 ≈ (a/b)²、圆形判为退化；
-- 尖头船体（圆艉 + 收缩尖艏）：尖端的 κ 显著大于圆端，艏端判定正确，镜像后结论随之翻转；
-- 已知 60° 三角形端角：`κ = tan60°`（或 `sin60°`），右角判为病态退化；
-- 退化端点：按固定规则回退到投影最小端，且标记 `degenerate=True`（仍计入错误）；
+- 尖头船体（圆艉 + 收缩尖艏）：尖端的 D 显著大于圆端（端弦角更接近 90°），艏端判定正确，镜像后结论随之翻转；
+- 已知 60° 端角：`D = |tan60°|`（或 `sin60°`）；互补的 120° 给相同 D；90° 判为病态退化；
+- 退化 / tie：几何阶段按固定规则回退到投影最小端并标记 `degenerate=True`，评测计错；
 - 弧长重采样：相邻样本沿原折线的弧长严格等距；高斯平滑显著降低数字化锯齿；
-- 评测：漏检计入分母、匹配/漏检/mAP50/Δκ 分层/种子 SE 合并均与手算一致。
+- 评测：漏检计入分母、退化/tie 计错、匹配/mAP50/ΔD 分层/种子 SE（辅助）均与手算一致。
 
 其中依赖 `cv2` 的用例（形态学、连通域、`findContours`）在无 OpenCV 环境下
 `pytest.importorskip` 跳过；本机即属于该情况（见 §10）。
@@ -312,9 +323,12 @@ python -m pytest -q          # 或 python -m pytest tests/test_orientation.py -v
   Python 版本、时间戳）；YOLOv5 训练另存 `hyp.yaml`。
 - K-means 的 `random_state`、`n_init`、训练 seed 全部固定；`project.deterministic`
   关闭 cuDNN 自动调优。
-- 任何失败（含 GT 异常、分割失败、轮廓过短、PCA 退化、κ 病态）都写入
+- 任何失败（含 GT 异常、分割失败、轮廓过短、PCA 退化、D 病态）都写入
   `failure_report.json` 与 `failure_report.csv`（按 `stage/reason` 计数），并在日志
   中逐条出现；评测分母不受影响。
+- 修订稿 Data Availability 引用 commit `2144d01c389e`（上一版仓库）。本次修订后的
+  代码是一个新提交：push 之后请用 `git rev-parse HEAD` 的输出替换论文中的 commit
+  号，并重新生成投稿 PDF。
 - 本机沙箱曾修复过一次仓库目录的 Windows 文件权限（恢复文件移动/删除能力），
   不影响仓库内容。
 
